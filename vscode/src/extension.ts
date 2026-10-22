@@ -20,6 +20,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   // 2. Register Inline Ghost Text Provider
   const inlineProvider = new AuevInlineCompletionProvider();
+  context.subscriptions.push(inlineProvider);
   context.subscriptions.push(
     vscode.languages.registerInlineCompletionItemProvider(
       { pattern: "**" },

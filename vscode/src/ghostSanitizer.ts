@@ -34,58 +34,13 @@ export class GhostSanitizer {
    * Clean markdown, resolve prefix/suffix overlap, and sanitize security hazards
    */
   public static sanitize(userPrefix: string, userSuffix: string, aiSuggestion: string): MergeResult {
-    // 1. Clean markdown code fences & literal escape artifacts
-    let cleanAI = aiSuggestion
-      .replace(/^```[a-zA-Z0-9_-]*/, "")
-      .replace(/```$/, "")
-      .replace(/\\n/g, "\n")
-      .replace(/\\t/g, "\t");
+    // Leave escapes and spaces alone. Python has enough reasons to be upset.
+    let cleanAI = aiSuggestion.replace(/^```[^\r\n]*\r?\n/, "").replace(/\r?\n```\s*$/, "");
+    const charsToDelete = 0;
+    // Only trim exact repeats. A different first letter is not permission to eat your code.
+    if (userPrefix && cleanAI.startsWith(userPrefix)) cleanAI = cleanAI.slice(userPrefix.length);
 
-    let charsToDelete = 0;
-
-    // 2. Prefix Overlap Handling
-    const firstNonWhitespace = cleanAI.trim().charAt(0);
-    const aiStartsSymbol = firstNonWhitespace !== "" && !/[a-zA-Z0-9]/.test(firstNonWhitespace);
-
-    if (aiStartsSymbol) {
-      if (userPrefix.length > 0 && cleanAI.startsWith(userPrefix)) {
-        cleanAI = cleanAI.substring(userPrefix.length);
-      }
-    } else {
-      if (userPrefix.length > 0 && cleanAI.startsWith(userPrefix)) {
-        cleanAI = cleanAI.substring(userPrefix.length);
-      } else if (userPrefix.length > 0 && cleanAI.toLowerCase().startsWith(userPrefix.toLowerCase())) {
-        charsToDelete = userPrefix.length;
-      } else if (
-        userPrefix.length > 0 &&
-        !userPrefix.includes(" ") &&
-        !userPrefix.includes("\n") &&
-        !userPrefix.includes(".") &&
-        /^[a-zA-Z0-9]+$/.test(userPrefix)
-      ) {
-        // Handle trigger expansions (e.g., 'sysout' -> 'System.out.println')
-        const firstCharAI = cleanAI.trim().charAt(0).toLowerCase();
-        const firstCharUser = userPrefix.trim().charAt(0).toLowerCase();
-        const startsDifferent = firstCharAI !== firstCharUser;
-
-        let tailMatch = false;
-        if (userPrefix.length > 2) {
-          const checkLen = Math.min(userPrefix.length, 15);
-          for (let i = checkLen; i >= 3; i--) {
-            if (cleanAI.includes(userPrefix.slice(-i))) {
-              tailMatch = true;
-              break;
-            }
-          }
-        }
-
-        if (startsDifferent || tailMatch) {
-          charsToDelete = userPrefix.length;
-        }
-      }
-    }
-
-    // 3. Aggressive Zipper (Prevents repeating existing suffix)
+    // Skip the suffix we already have. One closing brace is plenty.
     if (userSuffix.trim().length > 0 && cleanAI.trim().length > 0) {
       const normalizedSuffix = userSuffix.trimStart();
 
@@ -101,30 +56,11 @@ export class GhostSanitizer {
       }
     }
 
-    // 4. Local Heuristic Scrubber & Automated Upgrades
-    // 4A. Redact secrets
-    cleanAI = cleanAI
-      .replace(/AKIA[0-9A-Z]{16}/g, "\"[REDACTED_AWS_KEY]\"")
-      .replace(/ghp_[a-zA-Z0-9]{36}/g, "\"[REDACTED_GITHUB_PAT]\"")
-      .replace(/github_pat_[a-zA-Z0-9_]{82}/g, "\"[REDACTED_GITHUB_FINE_GRAINED_PAT]\"")
-      .replace(/sk-[a-zA-Z0-9]{48,}/g, "\"[REDACTED_OPENAI_KEY]\"")
-      .replace(/sk-ant-[a-zA-Z0-9\-_]{32,}/g, "\"[REDACTED_ANTHROPIC_KEY]\"")
-      .replace(/gsk_[a-zA-Z0-9]{48,}/g, "\"[REDACTED_GROQ_KEY]\"")
-      .replace(/-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g, "\"[REDACTED_PRIVATE_KEY]\"")
-      .replace(/(password|secret|token|api_?key|pwd|client_secret)\s*(:|=)\s*["'][^"'\s]{6,}["']/gi, "$1 $2 \"[REDACTED BY AUEV]\"");
-
-    // 4B. Upgrade weak cryptographic primitives
-    cleanAI = cleanAI
-      .replace(/getInstance\(["']MD5["']\)/gi, "getInstance(\"SHA-256\" /* AUEV: Upgraded from weak MD5 */)")
-      .replace(/getInstance\(["']SHA-1["']\)/gi, "getInstance(\"SHA-256\" /* AUEV: Upgraded from weak SHA-1 */)")
-      .replace(/Cipher\.getInstance\(["']DES["']\)/gi, "Cipher.getInstance(\"AES/GCM/NoPadding\" /* AUEV: Upgraded from insecure DES */)")
-      .replace(/hashlib\.md5\(/g, "hashlib.sha256( # AUEV: Upgraded from weak MD5\n")
-      .replace(/hashlib\.sha1\(/g, "hashlib.sha256( # AUEV: Upgraded from weak SHA-1\n")
-      .replace(/crypto\.createHash\(["']md5["']\)/gi, "crypto.createHash(\"sha256\") /* AUEV: Upgraded from weak MD5 */")
-      .replace(/crypto\.createHash\(["']sha1["']\)/gi, "crypto.createHash(\"sha256\") /* AUEV: Upgraded from weak SHA-1 */");
+    // If a secret sneaks in, bin the suggestion. Quoted redactions are not a syntax fix.
+    if (this.containsSecrets(cleanAI)) return { textToInsert: "", charsToDelete: 0 };
 
     return {
-      textToInsert: cleanAI.trimEnd(),
+      textToInsert: cleanAI,
       charsToDelete
     };
   }

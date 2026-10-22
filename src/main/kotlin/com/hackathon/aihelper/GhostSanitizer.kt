@@ -24,12 +24,10 @@ object GhostSanitizer {
     )
 
     fun sanitize(userPrefix: String, userSuffix: String, aiSuggestion: String): MergeResult {
-        // 1. Clean Markdown & Literal Escapes
+        // 1. Remove fences, but leave literal escapes alone. They live here.
         var cleanAI = aiSuggestion
             .replace(Regex("^```[a-zA-Z]*"), "")
             .replace(Regex("```$"), "")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
 
         var charsToDelete = 0
 

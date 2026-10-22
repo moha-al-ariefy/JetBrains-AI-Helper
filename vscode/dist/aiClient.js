@@ -71,7 +71,7 @@ class AuevAiClient {
             "deepseek-reasoner"
         ];
         const custom = this.getCustomModels();
-        return Array.from(new Set([...presets, ...custom]));
+        return Array.from(new Set([this.getModel(), ...presets, ...custom]));
     }
     static async addCustomModel(model) {
         const clean = model.trim();
@@ -101,7 +101,7 @@ class AuevAiClient {
     static getProvider() {
         const customUrl = this.getCustomApiUrl();
         if (customUrl.length > 0) {
-            return Provider.CUSTOM;
+            return /\/messages\/?$/.test(customUrl) ? Provider.ANTHROPIC : Provider.CUSTOM;
         }
         const key = this.getApiKey();
         if (key.startsWith("sk-ant-")) {
@@ -115,8 +115,10 @@ class AuevAiClient {
     static resolveEndpoint(customUrl, provider) {
         if (customUrl) {
             let clean = customUrl.trim();
-            if (clean.endsWith("/"))
-                clean = clean.slice(0, -1);
+            clean = clean.replace(/\/+$/, "");
+            const parsed = new URL(clean);
+            if (!["http:", "https:"].includes(parsed.protocol))
+                throw new Error("API URL must use HTTP or HTTPS.");
             if (!clean.endsWith("/chat/completions") && !clean.endsWith("/messages")) {
                 clean = `${clean}/chat/completions`;
             }
@@ -146,7 +148,8 @@ Choose the provider that fits your workflow:
   2. Run in terminal: \`ollama run qwen2.5-coder\` (or \`llama3.2\`).
   3. In AUEV Settings, set **Custom API URL** to:
      \`http://localhost:11434/v1\`
-  4. Leave API Key empty. You're ready to code!
+  4. Set Model to the installed model name (for example \`qwen2.5-coder\`).
+  5. Leave API Key empty. You're ready to code!
 
 #### 3. 🧠 DeepSeek (Deep Code Reasoning at ~$0.14/M tokens)
 - **Get Key:** [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
@@ -163,6 +166,25 @@ Choose the provider that fits your workflow:
 
 ---
 👉 Click **⚙️ Settings** in the top bar to paste your API Key or Custom URL.`;
+    }
+    static async request(url, init, timeoutMs) {
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        init.signal?.addEventListener("abort", abort, { once: true });
+        if (init.signal?.aborted)
+            abort();
+        // Give the server a deadline. The spinner does not need a permanent job.
+        const timer = setTimeout(abort, timeoutMs);
+        try {
+            const response = await fetch(url, { ...init, signal: controller.signal });
+            if (!response.ok)
+                throw new Error(`API Error (${response.status}): ${(await response.text()).slice(0, 300)}`);
+            return await response.json();
+        }
+        finally {
+            clearTimeout(timer);
+            init.signal?.removeEventListener("abort", abort);
+        }
     }
     /**
      * Complete ghost text with ultra-low latency
@@ -226,16 +248,12 @@ Complete the code at the [CURSOR] position.
             };
         }
         try {
-            const response = await fetch(url, {
+            const json = await this.request(url, {
                 method: "POST",
                 headers,
                 body: JSON.stringify(body),
                 signal: abortSignal
-            });
-            if (!response.ok) {
-                return "";
-            }
-            const json = await response.json();
+            }, 15000);
             if (provider === Provider.ANTHROPIC) {
                 return json.content?.[0]?.text || "";
             }
@@ -312,16 +330,11 @@ Complete the code at the [CURSOR] position.
             };
         }
         try {
-            const response = await fetch(url, {
+            const json = await this.request(url, {
                 method: "POST",
                 headers,
                 body: JSON.stringify(body)
-            });
-            if (!response.ok) {
-                const errorText = await response.text();
-                return `⚠️ API Error (${response.status}): ${errorText.slice(0, 300)}`;
-            }
-            const json = await response.json();
+            }, 60000);
             if (provider === Provider.ANTHROPIC) {
                 return json.content?.[0]?.text || "No response received.";
             }

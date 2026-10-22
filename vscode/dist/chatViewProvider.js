@@ -35,25 +35,40 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuevChatViewProvider = void 0;
 const vscode = __importStar(require("vscode"));
+const crypto_1 = require("crypto");
 const aiClient_1 = require("./aiClient");
 class AuevChatViewProvider {
     _extensionUri;
     static viewType = "auev.chatView";
     _view;
+    ready = false;
+    pendingActions = [];
+    busy = false;
     constructor(_extensionUri) {
         this._extensionUri = _extensionUri;
     }
     resolveWebviewView(webviewView, context, _token) {
         this._view = webviewView;
+        // The sidebar needs to say hello before we start throwing messages at it.
+        this.ready = false;
+        webviewView.onDidDispose(() => { this._view = undefined; this.ready = false; });
         webviewView.webview.options = {
             enableScripts: true,
             localResourceRoots: [this._extensionUri]
         };
-        webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
         webviewView.webview.onDidReceiveMessage(async (data) => {
+            if (!data || typeof data.type !== "string")
+                return;
             switch (data.type) {
+                case "ready": {
+                    this.ready = true;
+                    for (const action of this.pendingActions.splice(0))
+                        await this.handleQuickAction(action);
+                    break;
+                }
                 case "sendMessage": {
-                    await this.handleUserMessage(data.text);
+                    if (typeof data.text === "string")
+                        await this.handleUserMessage(data.text);
                     break;
                 }
                 case "quickAction": {
@@ -61,7 +76,8 @@ class AuevChatViewProvider {
                     break;
                 }
                 case "applyCode": {
-                    await this.applyCodeToEditor(data.code, data.mode);
+                    if (typeof data.code === "string" && ["smart", "caret", "file"].includes(data.mode))
+                        await this.applyCodeToEditor(data.code, data.mode);
                     break;
                 }
                 case "undoAction": {
@@ -70,7 +86,7 @@ class AuevChatViewProvider {
                     break;
                 }
                 case "openUrl": {
-                    if (data.url) {
+                    if (typeof data.url === "string" && /^https?:\/\//i.test(data.url)) {
                         vscode.env.openExternal(vscode.Uri.parse(data.url));
                     }
                     break;
@@ -80,7 +96,8 @@ class AuevChatViewProvider {
                     break;
                 }
                 case "changeModel": {
-                    await vscode.workspace.getConfiguration("auev").update("model", data.model, vscode.ConfigurationTarget.Global);
+                    if (typeof data.model === "string" && data.model.trim())
+                        await vscode.workspace.getConfiguration("auev").update("model", data.model, vscode.ConfigurationTarget.Global);
                     break;
                 }
                 case "requestAddCustomModel": {
@@ -92,27 +109,32 @@ class AuevChatViewProvider {
                         await aiClient_1.AuevAiClient.addCustomModel(newModel.trim());
                         vscode.window.showInformationMessage(`AUEV: Custom model '${newModel.trim()}' added and selected.`);
                         if (this._view) {
-                            this._view.webview.html = this._getHtmlForWebview(this._view.webview);
+                            this._view?.webview.postMessage({ type: "models", models: aiClient_1.AuevAiClient.getAvailableModels(), selected: aiClient_1.AuevAiClient.getModel() });
                         }
                     }
                     break;
                 }
             }
         });
+        webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
     }
     async postExternalAction(action) {
-        if (this._view) {
-            await this.handleQuickAction(action);
+        if (!this._view || !this.ready) {
+            this.pendingActions.push(action);
+            await vscode.commands.executeCommand("auev.chatView.focus");
+            return;
         }
+        await this.handleQuickAction(action);
     }
     async handleUserMessage(userPrompt) {
-        if (!this._view || !userPrompt.trim())
+        if (!this._view || this.busy || !userPrompt.trim())
             return;
-        this._view.webview.postMessage({
+        this.busy = true;
+        this._view?.webview.postMessage({
             type: "addMessage",
             message: { text: userPrompt, isUser: true }
         });
-        this._view.webview.postMessage({ type: "setLoading", loading: true, status: "AUEV is thinking..." });
+        this._view?.webview.postMessage({ type: "setLoading", loading: true, status: "AUEV is thinking..." });
         const editor = vscode.window.activeTextEditor;
         const document = editor?.document;
         const selection = editor?.selection;
@@ -123,25 +145,28 @@ class AuevChatViewProvider {
         const contextCode = selectedText || fileContent;
         try {
             const response = await aiClient_1.AuevAiClient.chat(userPrompt, contextCode, fileName, languageId);
-            this._view.webview.postMessage({ type: "setLoading", loading: false });
-            this._view.webview.postMessage({
+            this._view?.webview.postMessage({ type: "setLoading", loading: false });
+            this._view?.webview.postMessage({
                 type: "addMessage",
                 message: { text: response, isUser: false }
             });
         }
         catch (err) {
-            this._view.webview.postMessage({ type: "setLoading", loading: false });
-            this._view.webview.postMessage({
+            this._view?.webview.postMessage({ type: "setLoading", loading: false });
+            this._view?.webview.postMessage({
                 type: "addMessage",
                 message: { text: `⚠️ Error: ${err.message || err}`, isUser: false }
             });
         }
+        finally {
+            this.busy = false;
+        }
     }
     async handleQuickAction(action) {
-        if (!this._view)
+        if (!this._view || this.busy)
             return;
         if (action === "apiKeyGuide") {
-            this._view.webview.postMessage({
+            this._view?.webview.postMessage({
                 type: "addMessage",
                 message: { text: aiClient_1.AuevAiClient.getApiKeyGuideMarkdown(), isUser: false }
             });
@@ -149,7 +174,7 @@ class AuevChatViewProvider {
         }
         const editor = vscode.window.activeTextEditor;
         if (!editor) {
-            this._view.webview.postMessage({
+            this._view?.webview.postMessage({
                 type: "addMessage",
                 message: { text: "⚠️ No file open in editor to perform this action.", isUser: false }
             });
@@ -199,25 +224,29 @@ class AuevChatViewProvider {
             default:
                 return;
         }
-        this._view.webview.postMessage({
+        this.busy = true;
+        this._view?.webview.postMessage({
             type: "addMessage",
             message: { text: `Running ${actionLabel} on ${fileName}...`, isUser: true }
         });
-        this._view.webview.postMessage({ type: "setLoading", loading: true, status: `Executing ${actionLabel}...` });
+        this._view?.webview.postMessage({ type: "setLoading", loading: true, status: `Executing ${actionLabel}...` });
         try {
             const response = await runner();
-            this._view.webview.postMessage({ type: "setLoading", loading: false });
-            this._view.webview.postMessage({
+            this._view?.webview.postMessage({ type: "setLoading", loading: false });
+            this._view?.webview.postMessage({
                 type: "addMessage",
                 message: { text: response, isUser: false }
             });
         }
         catch (err) {
-            this._view.webview.postMessage({ type: "setLoading", loading: false });
-            this._view.webview.postMessage({
+            this._view?.webview.postMessage({ type: "setLoading", loading: false });
+            this._view?.webview.postMessage({
                 type: "addMessage",
                 message: { text: `⚠️ Error during ${actionLabel}: ${err.message || err}`, isUser: false }
             });
+        }
+        finally {
+            this.busy = false;
         }
     }
     async applyCodeToEditor(rawCode, mode) {
@@ -227,43 +256,29 @@ class AuevChatViewProvider {
             return;
         }
         const cleanCode = this.extractCode(rawCode);
-        if (mode === "caret") {
-            const pos = editor.selection.active;
-            await editor.edit((editBuilder) => {
-                editBuilder.insert(pos, cleanCode);
-            });
-            vscode.window.showInformationMessage("AUEV: Injected code at caret.");
-        }
-        else if (mode === "file") {
-            const fullRange = new vscode.Range(editor.document.positionAt(0), editor.document.positionAt(editor.document.getText().length));
-            await editor.edit((editBuilder) => {
-                editBuilder.replace(fullRange, cleanCode);
-            });
-            vscode.window.showInformationMessage("AUEV: Replaced file with generated code.");
-        }
-        else {
-            // Smart: if selection exists, replace selection; otherwise insert at caret
-            if (!editor.selection.isEmpty) {
-                await editor.edit((editBuilder) => {
-                    editBuilder.replace(editor.selection, cleanCode);
-                });
-                vscode.window.showInformationMessage("AUEV: Replaced selection with generated code.");
+        // VS Code can reject an edit. No victory dance until it actually lands.
+        const applied = await editor.edit(editBuilder => {
+            if (mode === "caret") {
+                editBuilder.insert(editor.selection.active, cleanCode);
+            }
+            else if (mode === "file") {
+                editBuilder.replace(new vscode.Range(editor.document.positionAt(0), editor.document.positionAt(editor.document.getText().length)), cleanCode);
             }
             else {
-                const pos = editor.selection.active;
-                await editor.edit((editBuilder) => {
-                    editBuilder.insert(pos, cleanCode);
-                });
-                vscode.window.showInformationMessage("AUEV: Injected code at caret.");
+                editBuilder.replace(editor.selection, cleanCode);
             }
-        }
+        });
+        if (applied)
+            vscode.window.showInformationMessage("AUEV: Applied generated code.");
+        else
+            vscode.window.showWarningMessage("AUEV: The edit could not be applied. The document may have changed or be read-only.");
     }
     extractCode(text) {
         const match = /```(?:[a-zA-Z0-9_-]*)?\r?\n([\s\S]*?)```/.exec(text);
         if (match) {
-            return match[1].trim();
+            return match[1];
         }
-        return text.replace(/^```[a-zA-Z0-9_-]*/, "").replace(/```$/, "").trim();
+        return text;
     }
     _getHtmlForWebview(webview) {
         const config = vscode.workspace.getConfiguration("auev");
@@ -271,11 +286,14 @@ class AuevChatViewProvider {
         const isParanoid = config.get("paranoidMode", true);
         const hasKeyOrCustom = aiClient_1.AuevAiClient.getApiKey().length > 0 || aiClient_1.AuevAiClient.getCustomApiUrl().length > 0;
         const availableModels = aiClient_1.AuevAiClient.getAvailableModels();
-        const modelOptionsHtml = availableModels.map(m => `<option value="${m}" ${currentModel === m ? "selected" : ""}>${m}</option>`).join("\n");
+        const escapeHtml = (value) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        const nonce = (0, crypto_1.randomBytes)(16).toString("hex");
+        const modelOptionsHtml = availableModels.map(m => `<option value="${escapeHtml(m)}" ${currentModel === m ? "selected" : ""}>${escapeHtml(m)}</option>`).join("\n");
         return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
     :root {
@@ -547,7 +565,7 @@ class AuevChatViewProvider {
 
   <div class="security-bar">
     <span>🛡️ ${isParanoid ? "OWASP Top 10 • STRIDE • Heuristic Shields" : "Standard Dev Shield"}</span>
-    <span class="version-tag">v0.7</span>
+    <span class="version-tag">v0.7a</span>
   </div>
 
   <div class="quick-actions">
@@ -566,8 +584,8 @@ class AuevChatViewProvider {
     <div class="message bot">
       <div class="author-tag">AUEV</div>
       <div class="bubble">${hasKeyOrCustom
-            ? "Hello! I am AUEV (AI Unified Editor Vision) v0.7. Security-first pair programming suite activated. Ready to build robust, secure software."
-            : "👋 Welcome to <b>AUEV v0.7</b>! Security-first AI pair programming suite.<br><br>💡 To start coding, you can connect an API key or run <b>100% Free Local AI</b> (Ollama) with zero keys required!<br><br>Click the <b>🔑 Keys</b> button above or the <b>🔑 Keys Guide</b> pill below to get set up in 30 seconds."}</div>
+            ? "Hello! I am AUEV (AI Unified Editor Vision) v0.7a. Security-first pair programming suite activated. Ready to build robust, secure software."
+            : "👋 Welcome to <b>AUEV v0.7a</b>! Security-first AI pair programming suite.<br><br>💡 To start coding, you can connect an API key or run <b>100% Free Local AI</b> (Ollama) with zero keys required!<br><br>Click the <b>🔑 Keys</b> button above or the <b>🔑 Keys Guide</b> pill below to get set up in 30 seconds."}</div>
     </div>
   </div>
 
@@ -586,7 +604,7 @@ class AuevChatViewProvider {
     </div>
   </div>
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const chatHistory = document.getElementById('chatHistory');
     const promptInput = document.getElementById('promptInput');
@@ -611,10 +629,11 @@ class AuevChatViewProvider {
       }
 
       function formatMarkdown(str) {
-        return str
-          .replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g, '<a href="$2" target="_blank" style="color:var(--accent);text-decoration:underline;cursor:pointer;">$1 ↗</a>')
-          .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-          .replace(new RegExp('\\x60([^\\x60]+)\\x60', 'g'), '<code style="background:#161616;padding:1px 4px;border-radius:3px;font-family:monospace;">$1</code>');
+        const escaped = str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        return escaped
+          .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)/g, '<a href="$2" style="color:var(--accent)">$1 ↗</a>')
+          .replace(/\\*\\*([^*]+)\\*\\*/g, '<b>$1</b>')
+          .replace(new RegExp('\\x60([^\\x60]+)\\x60', 'g'), '<code>$1</code>');
       }
 
       const hasCode = !isUser && text.includes('\`\`\`');
@@ -687,14 +706,14 @@ class AuevChatViewProvider {
 
     function send() {
       const text = promptInput.value.trim();
-      if (!text) return;
+      if (!text || sendBtn.disabled) return;
       promptInput.value = '';
       vscode.postMessage({ type: 'sendMessage', text });
     }
 
     sendBtn.onclick = send;
     promptInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         send();
       }
@@ -708,6 +727,7 @@ class AuevChatViewProvider {
     }
 
     clearBtn.onclick = () => {
+      if (sendBtn.disabled) return;
       chatHistory.innerHTML = '';
       appendMessage('Chat cleared. Ready for your next mission.', false);
     };
@@ -745,7 +765,14 @@ class AuevChatViewProvider {
       const msg = event.data;
       if (msg.type === 'addMessage') {
         appendMessage(msg.message.text, msg.message.isUser);
+      } else if (msg.type === 'models') {
+        modelSelector.querySelector('optgroup').replaceChildren(...msg.models.map(model => {
+          const option = document.createElement('option'); option.value = model; option.textContent = model; return option;
+        }));
+        modelSelector.value = msg.selected;
       } else if (msg.type === 'setLoading') {
+        sendBtn.disabled = !!msg.loading;
+        document.querySelectorAll('.action-pill').forEach(pill => { pill.disabled = !!msg.loading; });
         if (msg.loading) {
           if (!spinnerElem) {
             spinnerElem = document.createElement('div');
@@ -762,6 +789,7 @@ class AuevChatViewProvider {
         }
       }
     });
+    vscode.postMessage({ type: 'ready' });
   </script>
 </body>
 </html>`;

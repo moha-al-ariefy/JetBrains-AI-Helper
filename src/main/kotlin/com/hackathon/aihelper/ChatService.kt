@@ -44,7 +44,7 @@ object ChatService {
     private enum class Provider { OPENAI, ANTHROPIC, GROQ, CUSTOM }
 
     private fun getProvider(): Provider {
-        if (customApiUrl.isNotBlank()) return Provider.CUSTOM
+        if (customApiUrl.isNotBlank()) return if (customApiUrl.trimEnd('/').endsWith("/messages")) Provider.ANTHROPIC else Provider.CUSTOM
         return when {
             apiKey.startsWith("sk-ant-") -> Provider.ANTHROPIC
             apiKey.startsWith("gsk_") -> Provider.GROQ
@@ -420,12 +420,12 @@ object ChatService {
         val match = pattern.find(text)
 
         return if (match != null) {
-            match.groupValues[1].trim()
+            match.groupValues[1]
         } else {
             if (text.startsWith("```") && text.endsWith("```")) {
                 text.removeSurrounding("```").trim()
             } else {
-                text.trim()
+                text
             }
         }
     }

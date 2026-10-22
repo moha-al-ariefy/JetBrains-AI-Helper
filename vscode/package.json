@@ -2,7 +2,7 @@
   "name": "auev",
   "displayName": "AUEV - AI Coding Tool",
   "description": "Security-First AI development suite with OWASP SAST, STRIDE Threat Modeling, Supply Chain CVE Auditor, Input Contract Shield, and toggleable Smart Ghost Text.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "publisher": "moha-al-ariefy",
   "repository": {
     "type": "git",
@@ -42,7 +42,8 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package --no-dependencies"
+    "package": "npm exec --package=@vscode/vsce -- vsce package --no-dependencies",
+    "test": "npm run compile && node --test test/*.test.js"
   },
   "contributes": {
     "viewsContainers": {

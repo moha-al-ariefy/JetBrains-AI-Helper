@@ -48,6 +48,7 @@ function activate(context) {
     context.subscriptions.push(vscode.window.registerWebviewViewProvider(chatViewProvider_1.AuevChatViewProvider.viewType, chatProvider));
     // 2. Register Inline Ghost Text Provider
     const inlineProvider = new ghostProvider_1.AuevInlineCompletionProvider();
+    context.subscriptions.push(inlineProvider);
     context.subscriptions.push(vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, inlineProvider));
     // 3. Register Commands
     context.subscriptions.push(vscode.commands.registerCommand("auev.openChat", () => {

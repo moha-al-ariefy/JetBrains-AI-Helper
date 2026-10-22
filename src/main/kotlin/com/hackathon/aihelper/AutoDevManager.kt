@@ -99,6 +99,8 @@ object AutoDevManager : EditorFactoryListener {
     // --- LISTENER LOGIC ---
 
     private fun hookIntoEditor(editor: Editor) {
+        // Toggle off means listeners clock out too. No unpaid ghost shifts.
+        val disposable = listenerDisposable ?: return
         editor.document.addDocumentListener(object : DocumentListener {
             override fun documentChanged(event: DocumentEvent) {
                 resetSuggestion(editor)
@@ -106,7 +108,7 @@ object AutoDevManager : EditorFactoryListener {
                 if (event.newFragment.length > 100) return
                 alarm.addRequest({ fetchSuggestion(editor) }, 600)
             }
-        })
+        }, disposable)
     }
 
     override fun editorCreated(event: EditorFactoryEvent) {
@@ -123,7 +125,7 @@ object AutoDevManager : EditorFactoryListener {
 
             if (!settings.enableGhostText) return@executeOnPooledThread
 
-            if (settings.apiKey.isBlank()) {
+            if (settings.apiKey.isBlank() && settings.customApiUrl.isBlank()) {
                 LOG.warn("⚠️ [AutoDev] API Key is MISSING. Please check settings.")
                 return@executeOnPooledThread
             }
@@ -131,17 +133,21 @@ object AutoDevManager : EditorFactoryListener {
             var fullContext = ""
             var currentLinePrefix = ""
             var suffix = ""
+            var requestedStamp = 0L
+            var requestedOffset = 0
 
             val shouldProceed = ApplicationManager.getApplication().runReadAction<Boolean> {
                 if (editor.isDisposed) return@runReadAction false
                 val offset = editor.caretModel.offset
+                requestedOffset = offset
+                requestedStamp = editor.document.modificationStamp
                 val text = editor.document.text
 
                 val start = (offset - 2500).coerceAtLeast(0)
                 fullContext = text.substring(start, offset)
 
                 val lineStart = editor.document.getLineStartOffset(editor.caretModel.logicalPosition.line)
-                currentLinePrefix = text.substring(lineStart, offset).trim()
+                currentLinePrefix = text.substring(lineStart, offset)
 
                 val suffixEnd = (offset + 1000).coerceAtMost(text.length)
                 suffix = text.substring(offset, suffixEnd)
@@ -153,6 +159,8 @@ object AutoDevManager : EditorFactoryListener {
 
             try {
                 val provider = when {
+                    settings.customApiUrl.trimEnd('/').endsWith("/messages") -> Provider.ANTHROPIC
+                    settings.customApiUrl.isNotBlank() -> Provider.OPENAI
                     settings.apiKey.startsWith("sk-ant-") -> Provider.ANTHROPIC
                     settings.apiKey.startsWith("gsk_") -> Provider.GROQ
                     else -> Provider.OPENAI
@@ -173,9 +181,13 @@ object AutoDevManager : EditorFactoryListener {
                     val fix = GhostSanitizer.sanitize(currentLinePrefix, suffix, rawSuggestion)
 
                     if (fix.textToInsert.isNotBlank()) {
-                        LOG.warn("✅ [AutoDev] Ghost Text Ready: '${fix.textToInsert}'")
+                        LOG.debug("[AutoDev] Ghost text ready")
                         ApplicationManager.getApplication().invokeLater {
-                            renderGhostText(editor, fix)
+                            // The cursor moved? This ghost missed its stop.
+                            if (!editor.isDisposed && settings.enableGhostText && isRegistered &&
+                                editor.document.modificationStamp == requestedStamp && editor.caretModel.offset == requestedOffset) {
+                                renderGhostText(editor, fix)
+                            }
                         }
                     }
                 }
@@ -233,7 +245,9 @@ object AutoDevManager : EditorFactoryListener {
 
         val customUrl = AppSettingsState.getInstance().customApiUrl.trim()
         val urlStr = if (customUrl.isNotBlank()) {
-            customUrl
+            val endpoint = customUrl.trimEnd('/')
+            if (endpoint.endsWith("/chat/completions") || endpoint.endsWith("/messages")) endpoint
+            else "$endpoint/chat/completions"
         } else {
             when (provider) {
                 Provider.ANTHROPIC -> "https://api.anthropic.com/v1/messages"

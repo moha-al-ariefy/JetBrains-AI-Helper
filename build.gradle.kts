@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.hackathon"
-version = "0.7-2026"
+version = "0.7a"
 
 repositories {
     mavenCentral()

@@ -2,6 +2,23 @@
 
 All notable changes to the **AUEV** project will be documented in this file.
 
+## [0.7a] - 2026-10-22
+
+The ghosts got some manners. This patch focuses on VS Code reliability and code-preserving edits.
+
+- Fixed the sidebar script parsing error and commands disappearing before the sidebar was ready.
+- Fixed completion cancellation, hanging debounce promises, and stale results after document changes.
+- Escaped chat/model HTML, added a content security policy, and restricted outgoing links to HTTP(S).
+- Preserved code indentation and literal escapes; stopped speculative prefix deletion and automatic crypto rewrites in VS Code completions.
+- Added request deadlines and corrected custom Anthropic endpoint routing.
+- Kept custom model selection without wiping the chat, and reported rejected editor edits accurately.
+- Fixed IntelliJ keyless local completion requests, stale ghost results, and listener cleanup.
+- Added ten VS Code regression tests and rebuilt the checked-in JavaScript.
+
+Release name/tag: `0.7a`. VS Code manifest version: `0.7.1` (numeric semantic version).
+
+Validation: TypeScript and ten regression tests pass. Full IDE testing, clean dependency installation, Kotlin compilation and VSIX packaging are still pending; see `FIXES.md`.
+
 ## [Beta 0.6] - 2026-03-14
 
 ### 🚀 New Features (The "Security Guardian" Update)
